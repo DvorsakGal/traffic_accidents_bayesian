@@ -1,20 +1,36 @@
 ---
-title: "Report hw 1"
-author: "Gal Dvoršak"
-format:
+title: "Homework 1 - GLM"
+author: "Gal Dvoršak | 28-11-2026"
+format: 
   pdf:
+    fontsize: 9pt
+    geometry: "top=0.05in, bottom=0.50in, left=0.50in, right=0.50in"
     documentclass: article
     pdf-engine: pdflatex
 ---
 
-## EDA
-For initial, brief EDA look into the $starter.r$ file, where I explain my thoughts in comments.
+\vspace{-1cm}
 
-## DAG
-My DAG looks like this:
+## Introduction
+In this report we try to analyze traffic accidents dataset to answer the question whether alcohol makes accidents deadlier. We cover drivers aged 18 or more in Slovenia who were involved in accidents between 2009 and 2024. 
+
+## Methodology
+Our main question was how alcohol affects accident intensity, meaning the driver is killed or seriously injured. Our target population were adult drivers involved in traffic accidents in Slovenia, with the dataset representing our sample. Dataset includes almost 400,000 drivers and the data is aggregated, meaning each row is a combination of variables (age, night, alcohol, blood_test, seat_belt, speeding, drivers, slightly_injured, seriously_injured, killed). Our measurement unit was one accident case, meaning one driver. Because we were interested in killed or seriously injured outcomes we created a new variable called "ksi" which became our dependent variable.
+
+\vspace{-0.25cm}
+
+### DAG
+
+\vspace{-0.25cm}
+
+Before answering the question we defined a DAG for our variates (Q1).
+
+\vspace{-0.25cm}
 ```{r}
 #| echo: false
 #| warning: false
+#| fig-height: 2
+#| fig-cap: "DAG representing causal relationships among variates"
 library(dagitty)
 dag <- dagitty(" dag{
                age -> alcohol
@@ -34,30 +50,37 @@ dag <- dagitty(" dag{
 
 plot(dag)
 ```
-Here is the reasoning behind it: people tend to drink more in the evnings, also speeding is easier in the night with empty roads, also nighttime accidents tend to be more severe. Younger drivers tend to speed more (put a lil joke how a is_bmw column would be beneficial), and middle aged men tend to drunk drive the most, while older drivers are quicker to fall victim to injuries. Alcohol affects seat belt usage and speeding, as well as a blood test, because for a blood test to be "yes", there was definetely alcohol present. We also draw an edge from alcohol to ksi as this is the link we are interested in. Also ksi affects blood test as blood test is administered when a driver cannot take the breathalizer test.
+Here is the reasoning behind it: people tend to drink more in the evenings, also speeding is easier in the night with empty roads, also nighttime accidents tend to be more severe. Younger drivers tend to speed more (here an "is_bmw" column would be beneficial), and middle aged men tend to drunk drive the most, while older drivers are quicker to fall victim to injuries. Alcohol affects seat belt usage and speeding, as well as a blood test, because for a blood test to be "yes", there was definitely alcohol present. We also draw an edge from alcohol to ksi as this is the link we are interested in. Also ksi affects blood test as blood test is administered when a driver cannot take the breathalizer test. "night" and "age" variates are confounders, meaning they affect both alcohol and ksi. "seat_belt" and "speeding" are mediators meaning they are on the causal path from alcohol to ksi. "blood_test" is a collider, which is a common effect of two variables that we must not adjust for, because conditioning on it creates spurious bias.
 
-Confounders(affect both alcohol and ksi):
+When comparing effects of alcohol on ksi we used adjustmentSets() on the DAG, to pick which variates we should include. Question 2 uses "total" setting, while question 3 uses "direct" setting. To answer the question, to estimate the total effect of alcohol, we must include age and night, and leave out seat_belt, speeding, and blood_test.
 
-* night
-* age
+\vspace{-0.25cm}
 
-Mediators(on the causal path from alcohol to ksi):
+### Binomial Regression model
 
-* seat belt
-* speeding
+\vspace{-0.25cm}
+To answer our questions we decided to go with a binomial GLM. We are interested if ksi event is true for each accident and to compare the numbers for alcohol present and not present - this would use a Bernoulli distribution. But because our data is aggregated we are using binomial distribution to model the number of successes (a bit morbid since these are ksi events) with probability p in a fixed number of independent trials (accidents, number means drivers).
 
-Collider(common effect of two variables that you must not adjust for because conditioning on it creates spurious bias):
+All models share the same Binomial-logit GLM specification and weakly informative priors ($\alpha \sim \mathcal{N}(0, 2.5)$, $\beta \sim \mathcal{N}(0, 1.5)$), differing only in the predictor sets dictated by our DAG (total effect, direct effect, and full/collider-biased model). MCMC convergence ($\hat{R} = 1.00$, high ESS, and well-mixed trace plots) was verified for every model, while full prior and posterior predictive checks (4,000 replicated datasets) are reported for the primary total-effect model(Q2).
+To answer the questions we decided to use relative risk - we created two counterfactual design matrices; one with only sober drivers and one with only drivers under influence of alcohol. We computed weighted average probability across all drivers for each posterior draw. This enabled us to calculate relative risk. For a quick sanity check we always calculated odds ratio to see if those values are close to eachother. Analysis was done in R and CmdStanR with seed=1
 
-* blood_test
+![Posterior predictive check for total model (Q2)](Rplot.pdf){#fig_posterior heightd=80% width=80%}
 
-Using adjustmentSets() on the DAG, it said I should use night and age variable to infer a TOTAL effect of alcohol on ksi - so only include variables that link TO alcohol. 
+\vspace{-0.7cm}
 
-You include age and night not just because they point to alcohol, but because they are confounders—they have paths leading to both alcohol and ksi (creating open "backdoor" paths that would bias your estimate if left unadjusted).
+## Results
+**How much more likely is a driver with alcohol to be killed or seriously injured in an accident compared to a sober driver?**
+Driving under influence of alcohol is 4.84 times more likely (95% HDI: [4.495, 5.210]) to result in ksi scenario, with risk difference of $2.60\%$ (95% HDI: [2.40%, 2.80%]).
+
+**How much of the effect of alcohol would remain if drivers with alcohol wore a seat belt and drove at an appropriate speed?**
+We can see that relative risk fell to 3.38 (95% HDI: [3.10, 3.64]). The absolute increase in KSI probability drops from 2.60% down to 1.21% (95% HDI: [1.08%, 1.35%]), meaning roughly 47% of the absolute excess risk remains as a direct effect of alcohol, while the other ~53% is mediated through speeding and not wearing a seat belt. We should mention that the creation of counterfactual matrices here needed an additional step compared to total effect model. We first needed to make a base matrix where seat_belt was "yes" and speeding was "no". Then we divided our cases into ones with and without alcohol just as before.
+
+**What does the model with all variables included say about the effect of alcohol, and should you trust it?**
+Problem with a model that includes all variables is with the $blood\_test$ variable. Since blood test is usually administered to drivers, who couldn't take the breathalyzer test, this means they are seriously injured or killed in a majority of these instances. So even though the include all model fits the data best (can be seen from lp__; log-posterior), because blood test is a strong predictor, it claims alcohol has no effect or either a slightly protective effect. This is because badly injured drivers are put into a group with $blood\_test = yes$, and remaining drunk drivers look artificially safe compared to sober drivers, which is collider bias. This can be seen from the odds ratio for alcohol which is 0.91 (95% HDI: [0.78, 1.05]).
+
+**What is the probability that you (24 y.o.) would be killed or seriously injured in an accident at night, sober and with alcohol in your blood?**
+For this question we again used the total effect model, since the question does not specify seat belt usage or speeding. For a 18–24-year-old driver in a nighttime accident, the predicted probability of being killed or seriously injured jumps from 1.26% (95% HDI: [1.14%, 1.39%]) when sober to 5.98% (95% HDI: [5.43%, 6.56%]) with alcohol, a roughly 4.75× increase.
 
 
-## Binomial regression model
-To answer the question: How much more likely is a driver with alcohol to be killed or seriously injured in an accident compared to a sober driver?
-
-We are interested if ksi event is true for each accident and to compare the numbers for alcohol present and not present - this would use a bernoulli distribution. But because our data is aggregated we are using binomial distribution to model the number of successes (a bit morbid since these are ksi) woth probability p in a fixed number of independent trials (accidents, number means drivers).
-
-One small nuance you can save for your Discussion/Limitations section later: two drivers involved in the exact same multi-car crash aren't strictly independent, so treating all drivers as independent trials is a modeling approximation—a very standard and reasonable one here, but worth noting.
+## Discussion
+We found that alcohol does make accidents deadlier. Drivers with alcohol are roughly 4.84× more likely (95% HDI: [4.50, 5.21]) to be killed or seriously injured than sober drivers. Roughly half of the excess risk is mediated through risky behaviors (speeding and not wearing a seat belt), but a large direct effect (~3.38×) remains even when drivers buckle up and drive at an appropriate speed. Including blood_test improves model fit but introduces collider bias, flipping alcohol's estimated effect to slightly protective. Good predictive fit does not guarantee a valid causal estimate. Our data also cannot tell us whether alcohol makes accidents more frequent. We also need to think about selection bias, as minor fender-benders with no injuries are frequently settled privately without calling the police. Lastly two drivers involved in the exact same multi-car crash aren't strictly independent, so treating all drivers as independent trials is a modeling approximation. A very standard and reasonable one here, but worth noting. 
