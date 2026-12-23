@@ -1,0 +1,142 @@
+---
+title: "Homework 2 - Hierarchical Models"
+author: "Gal Dvoršak | 20-12-2026"
+format: 
+  pdf:
+    fontsize: 9pt
+    geometry: "top=0.05in, bottom=0.50in, left=0.50in, right=0.50in"
+    documentclass: article
+    classoption: twocolumn
+    pdf-engine: pdflatex
+---
+
+## Introduction
+In this report, we are looking at road deaths in Slovenia between 2009 and 2024, to try and analyze where the roads are the most dangerous. For this we will use the dataset prepared from the open data of the Slovenian police (CC BY 4.0) and the population data of the Statistical Office of the Republic of Slovenia. We will utilize hierarchical modelling to compare death rates among administrative units, as well as try to point out the most dangerous units and supply our certainty in these claims.
+
+## Methodology
+The main variable of interest are road deaths per 100,000 inhabitants, which we will call $death\_rate$. Our dataset is comprised of 4 additional variables - $unit$, $year$, $population$ and $killed$. Our problem is determining which roads are the most dangerous in Slovenia. Our study population are all reported accidents with deadly outcome in Slovenia between the years 2009 and 2024, with data aggregated by administrative unit and year.
+
+### Models
+We compared three model types for this problem. \textbf{Complete pooling model} which uses one road death rate for all units, was built first. In this model, we completely ignore the administrative unit labels and assume all 58 units in slovenia share the exact same road death rate. This means there is one single $\alpha$ parameter for entire country, which is obtained by weighted averaging all unit death rates. We assume zero between-unit variation $\sigma = 0$, therefore any difference between units is assumed to be 100% random noise.
+\textbf{Independent no pooling model} which holds a separate death rate for each unit. This means each administrative unit is treated as a completely independent entity. So each unit death rate is implied only by the accidents that took place in said unit. This has potential to overfit small units, where death fluctuations are more random than in the bigger units.
+\textbf{Hierarchical model with partial pooling}, which assumes all 58 units belong to the higher-level entity, in this case to the same country (Slovenia). Therefore we still have 58 death rates, but these are drawn from a shared national distribution, meaning their estimate is simultaneously informed by data from all other individuals, which inform the higher-level parameter. Because we're dealing with counts of rare events which are distributed with a Poisson distribution, I used a Hierarchical Poisson GLM (GLMM), with log link function. The $population/100,000$ quantity is used as exposure for Poisson model, so $log(population/100,000)$ becomes the offset. The priors used were $\mu \sim \mathcal{N}(1.5, 1)$ for national log death rate, $\sigma \sim \mathcal{N}^+(0, 0.5)$ for between-unit SD of log-rates and $\beta \sim \mathcal{N}(0, 0.2)$ for annual log rate trend (in \textbf{hierarchical trend model} in Q4). To fit a hierarchical model we first checked the unimodality assumption, which held so a single normal hierarchical prior makes sense. A prior check was performed by plotting prior predictive distribution of max deaths in a single unit-year to verify that our priors generate plausible road death counts. 
+
+All models were fitted with MCMC (4 chains, $seed=123$), diagnosed with $cmdstan\_diagnose()$ while also observing traceplots for $\mu$ and $\sigma$ in hierarchical model. I applied posterior checking to hierarchical model by first plotting overall count distribution of anual deaths (observed vs predicted) as well as proportion of unit-years with zero deaths. Then I compared all three models using LOOCV.
+
+## Results
+
+### Q1: Which units are at the top and at the bottom of "road deaths per 100,000 inhabitants" ranking, and what do they have in common? Would the ranking for 2023 tell the same story?
+
+```{r}
+#| label: tbl-top10
+#| tbl-cap: "Top 10 administrative units by road death rate (per 100,000 inhabitants) in 2023 and 2024."
+#| echo: false
+#| warning: false
+
+library(tidyverse)
+library(boot)
+library(patchwork)
+library(ggplot2)
+library(dplyr)
+library(knitr)
+library(kableExtra)
+
+df <- read_delim(here::here("hw2","data", "road_deaths.csv"), delim = ",", show_col_types = FALSE)
+df <- df |> mutate(
+  kill_rate = (100000/population) * killed
+)
+
+top_2023 <- df |>
+  filter(year == 2023) |>
+  arrange(desc(kill_rate)) |>
+  slice_head(n = 10) |>
+  select(unit_2023 = unit, rate_2023 = kill_rate)
+
+top_2024 <- df |>
+  filter(year == 2024) |>
+  arrange(desc(kill_rate)) |>
+  slice_head(n = 10) |>
+  select(unit_2024 = unit, rate_2024 = kill_rate)
+
+# Combine side-by-side with a Rank column
+top_table <- bind_cols(Rank = 1:10, top_2023, top_2024)
+
+top_table |>
+  kable(
+    col.names = c("Rank", "Unit", "Rate", "Unit", "Rate"),
+    digits = 1,
+    align = c("c", "l", "r", "l", "r"),
+    booktabs = TRUE
+  ) |>
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    latex_options = c("striped", "hold_position"),
+    full_width = FALSE
+  ) |>
+  add_header_above(c(" " = 1, "2023" = 2, "2024" = 2))
+```
+
+We can't claim there is any trend by just comparing 2023 and 2024 rankings. Only two units appear in the top 10 in both years (Lenart and Škofja Loka). One common thing however, are small populations of both top ranking and bottom ranking units. In 2024, both the top of the ranking (all have ~15,000–22,000 inhabitants) and the bottom (the 26 units with 0 deaths, median population ~18,900) are dominated by smaller administrative units. Large units like Ljubljana or Maribor almost never appear at the extreme top or bottom because their large populations average out random year to year fluctuations. In a small unit, a single accident with 2–3 fatalities severely increases the rate per 100,000.
+
+
+### Q2: Using all years, compare all three models: How and why do the estimates of the hierarchical model differ from the observed rates, and which units are affected the most?
+By comparing all three models, the hierarchical model shows to be the best, as expected. LOOCV strongly favors the hierarchical model (@tbl-model-comp). It outperforms complete pooling (nearly 5 standard errors worse), confirming that road death rates genuinely vary across administrative units ($\sigma = 0.33$, 90% CI: $0.27\text{–}0.41$). It also clearly beats the no-pooling model (more than 2 standard errors worse), demonstrating that partial pooling prevents overfitting to noisy small-unit counts and improves out-of-sample predictive accuracy.
+
+| Model | Mean Rate (90% CI) | Between-Unit SD ($\sigma$) | $\Delta\text{ELPD}$ (SE) |
+|:------|:------------------:|:--------------------------:|-------------------------:|
+| Hierarchical (Partial Pooling) | 5.68 (5.21–6.16) | 0.33 (0.27–0.41) | **0.0** (0.0) |
+| Independent (No Pooling) | 5.97* | — | -9.1 (4.2) |
+| Complete Pooling | 5.37 (5.16–5.57) | 0 (fixed) | -79.5 (17.0) |
+
+: Comparison of the three Poisson models (2009–2024). Rates are per 100,000 inhabitants (*unweighted average of the 58 posterior unit means for no pooling; typical unit rate $e^\mu$ for hierarchical; population-weighted national rate for complete pooling). {#tbl-model-comp}
+
+Estimates differ because of \textbf{shrinkage} effect which is a reduction of variance in the estimators, relative to the data. Lower-level parameters (unit rate) are pulled closer together than they would if there was not a higher level distribution. We can see smaller units that are far from the hierarchical group mean($5.68$, , 90% CI: $5.21–6.16$) are pulled the most, while units closer to the average and larger units (in population) are pulled less.
+
+Posterior predictive checks (for hierarchical model) confirm that the hierarchical Poisson model fits the data well: simulated annual death counts closely match the observed distribution across 0–15 deaths (with only a minor over-prediction at 2 deaths), and the observed proportion of zero-death unit-years (~28%) falls comfortably within the posterior predictive range, indicating no zero-inflation.
+
+![Difference between observed rates and hierarchical estimates](shrinkage.pdf){#fig_shrinkage}
+
+
+### Q3: Where are the roads in Slovenia the most dangerous? How certain can you be that the units at the top of your ranking are really the most dangerous, and where do the units at the top of the newspaper's rankings from Question 1 end up?
+ popravi figure, malo opisi
+
+
+![Ranking of estimated death rates by units](rankings_2.pdf){#fig_rankings}
+
+| Rank | Administrative Unit | P(Most Dangerous) | P(Top 5) |
+|:----:|:--------------------|------------------:|---------:|
+| 1    | Tolmin              | 47.8%             | 95.3%    |
+| 2    | Sežana              | 24.5%             | 91.9%    |
+| 3    | Postojna            | 14.8%             | 83.4%    |
+| 4    | Pesnica             | 6.5%              | 59.0%    |
+| 5    | Dravograd           | 2.3%              | 26.2%    |
+| 6    | Logatec             | 1.6%              | 26.5%    |
+| 7    | Ilirska Bistrica    | 1.0%              | 18.4%    |
+| 8    | Mozirje             | 0.5%              | 16.4%    |
+| 9    | Radlje ob Dravi     | 0.5%              | 14.7%    |
+| 10   | Lenart              | 0.2%              | 12.0%    |
+: Posterior probabilities of each administrative unit having the highest road death rate (Rank 1) or ranking among the five most dangerous units (Top 5), based on the hierarchical Poisson model (2009–2024). {#tbl-danger-probs}
+
+Looking at the table we can see Tolmin has the highest probability of being the most dangerous unit($47.8$%), meaning there is still a $>50$% chance of another unit being the most dangerous. However we can be quite certain($83.4$)% that Tolmin, Sežana and Postojna belong in the top 5.
+We can see that some units that were present in Q1 table are also present here, which is to be expected, even with year to year fluctuations. One noticeable unit is Sežana, with 91.9% probability of being among top 5 most dangerous units, yet it didn't crack the top 10 in neither 2023 or 2024, suggesting there is a steady number of higher-than-average deadly accidents in the unit. A quick look at the data confirms this, as there is no year with zero deadly accidents, while the maximum tally was 6 in 2013. Also Litija, which was leading in 2024 has dropped from the overall top 10
+
+
+## Q4: How many people do you expect to be killed on the roads of your home administrative unit (Maribor)
+
+To answer this question, we needed to extend the hierarchical model by adding a time trend $\beta$ to capture the steady decline in road deaths in Slovenia.
+
+| Predicted Deaths | Probability |
+|:----------------:|------------:|
+| 0                | 2.3%        |
+| 1                | 10.1%       |
+| 2                | 17.4%       |
+| 3                | 21.0%       |
+| 4                | 19.2%       |
+| 5                | 13.8%       |
+| 6                | 8.1%        |
+| 7                | 4.5%        |
+| 8+               | 3.6%        |
+
+: Posterior predictive probabilities for the number of road deaths in Maribor in 2027, based on the hierarchical Poisson model with a national time trend (4,000 posterior draws). {#tbl-maribor-2027}
+
+Adding a national time trend improves predictive performance over the static hierarchical model ($\Delta\text{ELPD} = -45.7 \pm 10.7$, over 4 standard errors better), confirming a clear downward trend of about 4.8% per year ($\beta = -0.049$, 90% CI: $-0.057$ to $-0.040$ or $3.9\%\text{–}5.5\%$). Accounting for this decline and assuming Maribor's population remains at its 2024 level (153,340), we expect an average of 3.7 road deaths in Maribor in 2027 (median: 3; 90% prediction interval: 1 to 7 deaths), with 3 deaths being the single most likely outcome (21.0%) and only a 2.3% chance of a year with zero fatalities (@tbl-maribor-2027).
